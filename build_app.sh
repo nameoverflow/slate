@@ -6,8 +6,23 @@ cd "$ROOT_DIR"
 
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-auto}"
 CERT_NAME="${CERT_NAME:-Slate Local Code Signing}"
+MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+export MACOSX_DEPLOYMENT_TARGET
 
-echo "Building Slate (release)..."
+sign_app() {
+    local identity="$1"
+    local app_path="$2"
+    local args=(--force --deep)
+    if sh "$ROOT_DIR/Scripts/resolve-codesign-identity.sh" --is-developer-id "$identity"; then
+        args+=(--options runtime --timestamp)
+        echo "Signing $app_path with Developer ID identity ($identity) [Hardened Runtime + timestamp]"
+    else
+        echo "Signing $app_path with identity: $identity"
+    fi
+    codesign "${args[@]}" --sign "$identity" "$app_path"
+}
+
+echo "Building Slate (release, macOS ${MACOSX_DEPLOYMENT_TARGET}+)..."
 swift build -c release --product Slate
 
 BIN_PATH="$(swift build -c release --product Slate --show-bin-path)/Slate"
@@ -31,17 +46,23 @@ iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 
 LOCAL_ID="$(sh "$ROOT_DIR/Scripts/resolve-codesign-identity.sh" "$CODESIGN_IDENTITY" "$CERT_NAME")"
-echo "Signing $APP_DIR with identity: $LOCAL_ID"
-codesign --force --deep --sign "$LOCAL_ID" "$APP_DIR"
+sign_app "$LOCAL_ID" "$APP_DIR"
 
-DIST_ID="$(sh "$ROOT_DIR/Scripts/resolve-codesign-identity.sh" dist "$CERT_NAME")"
+if [ "$CODESIGN_IDENTITY" = "-" ]; then
+    DIST_ID="-"
+elif sh "$ROOT_DIR/Scripts/resolve-codesign-identity.sh" --is-developer-id "$LOCAL_ID"; then
+    DIST_ID="$LOCAL_ID"
+else
+    DIST_ID="$(sh "$ROOT_DIR/Scripts/resolve-codesign-identity.sh" dist "$CERT_NAME")"
+fi
+
 if [ "$DIST_ID" = "$LOCAL_ID" ]; then
     (cd "$DIST_DIR" && ditto -c -k --sequesterRsrc --keepParent "Slate.app" "Slate.zip")
 else
     TMP_DIST="$DIST_DIR/dist-pkg"
     mkdir -p "$TMP_DIST"
     ditto "$APP_DIR" "$TMP_DIST/Slate.app"
-    codesign --force --deep --sign "$DIST_ID" "$TMP_DIST/Slate.app"
+    sign_app "$DIST_ID" "$TMP_DIST/Slate.app"
     (cd "$TMP_DIST" && ditto -c -k --sequesterRsrc --keepParent "Slate.app" "$DIST_DIR/Slate.zip")
     rm -rf "$TMP_DIST"
 fi

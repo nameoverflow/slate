@@ -1,6 +1,29 @@
 #!/bin/sh
 set -eu
 
+if [ "${1:-}" = "--is-developer-id" ]; then
+    IDENTITY="${2:-}"
+    case "$IDENTITY" in
+        ""|"-")
+            exit 1
+            ;;
+        "Developer ID Application:"*)
+            exit 0
+            ;;
+    esac
+
+    IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    if printf '%s\n' "$IDENTITIES" | awk -v id="$IDENTITY" '
+        BEGIN { id_upper = toupper(id) }
+        toupper($2) == id_upper && index($0, "\"Developer ID Application:") > 0 { found = 1; exit 0 }
+        index($0, "\"" id "\"") > 0 && index($0, "\"Developer ID Application:") > 0 { found = 1; exit 0 }
+        END { exit(found ? 0 : 1) }
+    '; then
+        exit 0
+    fi
+    exit 1
+fi
+
 MODE="${1:-auto}"
 LOCAL_CERT_NAME="${2:-Slate Local Code Signing}"
 FALLBACK_LOCAL_CERT_NAME="${3:-Talus Local Code Signing}"
