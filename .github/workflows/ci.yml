@@ -1,0 +1,41 @@
+name: macOS CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: Build and test (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: swift run SlateTests
+
+      - name: Package and verify app
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          CODESIGN_IDENTITY="-" ./build_app.sh
+          codesign --verify --deep --strict dist/Slate.app
+          test "$(lipo -archs dist/Slate.app/Contents/MacOS/Slate)" = "arm64"
+          ditto -x -k dist/Slate.zip "$RUNNER_TEMP/package-check"
+          codesign --verify --deep --strict "$RUNNER_TEMP/package-check/Slate.app"
