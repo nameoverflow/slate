@@ -1,7 +1,14 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import QuartzCore
 import UniformTypeIdentifiers
+
+public enum RecordingStatus: Equatable {
+    case idle
+    case recording(elapsed: TimeInterval)
+    case finalizing
+}
 
 public final class CaptureOverlayWindow: NSWindow {
     public var onCancel: (() -> Void)?
@@ -17,29 +24,66 @@ public final class CaptureOverlayWindow: NSWindow {
     }
 }
 
-public final class CaptureCoordinator {
+public final class CaptureCoordinator: NSObject {
     private let captureService = ScreenCaptureService()
+    private let recordingEngine = ScreenRecordingEngine()
+    private let recordingToast = RecordingToastController()
     private let escapeHotkey = EscapeCancelHotkey()
+
     private var localKeyMonitor: Any?
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var canvasViews: [CaptureCanvasView] = []
     private var isCapturing = false
     private var hudWindow: NSWindow?
 
-    public var onError: ((Error) -> Void)?
+    // Recording state
+    private var recordingBorderWindow: RecordingBorderWindow?
+    private var recordingScreen: NSScreen?
+    private var recordingStartTime: Date?
+    private var recordingTimer: Timer?
+    private var isStartingRecording = false
+    private var isStoppingRecording = false
 
-    public init() {}
+    public var isRecording: Bool {
+        recordingEngine.isRecording || isStartingRecording
+    }
+
+    public var onError: ((Error) -> Void)?
+    public var onRecordingStatusChanged: ((RecordingStatus) -> Void)?
+
+    public override init() {
+        super.init()
+        recordingToast.onCopyFileURL = { url in
+            Self.copyFileURLToPasteboard(url)
+        }
+        recordingToast.onError = { [weak self] error in
+            self?.onError?(error)
+        }
+        recordingEngine.onUnexpectedStop = { [weak self] error in
+            Task { @MainActor in
+                self?.handleUnexpectedRecordingStop(error)
+            }
+        }
+    }
 
     @MainActor
-    public func startCapture() {
+    public func startCapture(mode: CaptureMode = .screenshot) {
+        if isRecording || isStoppingRecording {
+            if mode == .recording {
+                stopRecording()
+            }
+            return
+        }
+
         guard !isCapturing else { return }
         isCapturing = true
+        recordingToast.dismiss(animated: false)
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             do {
                 let screens = try await self.captureService.captureAllScreens()
-                self.presentOverlays(for: screens)
+                self.presentOverlays(for: screens, mode: mode)
             } catch {
                 self.isCapturing = false
                 self.onError?(error)
@@ -49,11 +93,167 @@ public final class CaptureCoordinator {
 
     @MainActor
     public func cancelCapture() {
+        if isRecording {
+            stopRecording()
+            return
+        }
         teardownOverlays()
     }
 
     @MainActor
-    private func presentOverlays(for screens: [CapturedScreen]) {
+    public func stopRecording() {
+        guard (recordingEngine.isRecording || isStartingRecording), !isStoppingRecording else { return }
+        isStoppingRecording = true
+
+        escapeHotkey.unregister()
+        stopRecordingTimer()
+        teardownRecordingBorder()
+        onRecordingStatusChanged?(.finalizing)
+
+        let targetScreen = recordingScreen ?? NSScreen.main ?? NSScreen.screens.first
+        recordingScreen = nil
+        recordingStartTime = nil
+
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.isStoppingRecording = false
+                self.isStartingRecording = false
+                self.onRecordingStatusChanged?(.idle)
+            }
+
+            do {
+                let result = try await self.recordingEngine.stopRecording()
+                Self.copyFileURLToPasteboard(result.fileURL)
+                if let screen = targetScreen {
+                    self.recordingToast.show(result: result, on: screen)
+                }
+            } catch ScreenRecordingError.noFramesCaptured {
+                // Treated quietly as a quick cancel when stopped before the first frame arrived.
+            } catch {
+                self.onError?(error)
+            }
+        }
+    }
+
+    @MainActor
+    private func beginRecording(localSelectionRect: CGRect, capturedScreen: CapturedScreen) {
+        guard !isStartingRecording && !recordingEngine.isRecording else { return }
+        teardownOverlays()
+
+        isStartingRecording = true
+        let screen = capturedScreen.screen
+        recordingScreen = screen
+
+        let globalSelectionRect = CGRect(
+            x: screen.frame.origin.x + localSelectionRect.origin.x,
+            y: screen.frame.origin.y + localSelectionRect.origin.y,
+            width: localSelectionRect.width,
+            height: localSelectionRect.height
+        )
+
+        let borderWin = RecordingBorderWindow(recordingGlobalRect: globalSelectionRect, on: screen)
+        borderWin.orderFrontRegardless()
+        recordingBorderWindow = borderWin
+        CATransaction.flush()
+
+        let excludedIDs: Set<CGWindowID> = borderWin.windowNumber > 0
+            ? [CGWindowID(borderWin.windowNumber)]
+            : []
+        let outputURL = RecordingGeometry.defaultOutputDirectory()
+            .appendingPathComponent(RecordingGeometry.defaultVideoFilename())
+
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            // Yield once so WindowServer registers the border window before SCShareableContent queries it.
+            await Task.yield()
+
+            do {
+                try await self.recordingEngine.startRecording(
+                    displayID: capturedScreen.displayID,
+                    screenSize: screen.frame.size,
+                    scale: screen.backingScaleFactor,
+                    selectionRect: localSelectionRect,
+                    outputURL: outputURL,
+                    excludedWindowIDs: excludedIDs,
+                    fps: 60
+                )
+
+                self.isStartingRecording = false
+                self.recordingStartTime = Date()
+                self.onRecordingStatusChanged?(.recording(elapsed: 0))
+                self.startRecordingTimer()
+
+                self.escapeHotkey.onEscape = { [weak self] in
+                    Task { @MainActor in
+                        self?.stopRecording()
+                    }
+                }
+                self.escapeHotkey.register()
+            } catch {
+                self.isStartingRecording = false
+                self.teardownRecordingBorder()
+                self.recordingScreen = nil
+                self.onRecordingStatusChanged?(.idle)
+                self.onError?(error)
+            }
+        }
+    }
+
+    @MainActor
+    private func handleUnexpectedRecordingStop(_ error: Error) {
+        escapeHotkey.unregister()
+        stopRecordingTimer()
+        teardownRecordingBorder()
+        recordingScreen = nil
+        recordingStartTime = nil
+        isStartingRecording = false
+        isStoppingRecording = false
+        onRecordingStatusChanged?(.idle)
+
+        Task {
+            await recordingEngine.cancelRecording()
+        }
+        onError?(error)
+    }
+
+    @MainActor
+    private func startRecordingTimer() {
+        stopRecordingTimer()
+        let timer = Timer(
+            timeInterval: 0.25,
+            target: self,
+            selector: #selector(handleRecordingTimerTick),
+            userInfo: nil,
+            repeats: true
+        )
+        RunLoop.main.add(timer, forMode: .common)
+        recordingTimer = timer
+    }
+
+    @objc private func handleRecordingTimerTick() {
+        MainActor.assumeIsolated {
+            guard let start = self.recordingStartTime else { return }
+            self.onRecordingStatusChanged?(.recording(elapsed: Date().timeIntervalSince(start)))
+        }
+    }
+
+    private func stopRecordingTimer() {
+        recordingTimer?.invalidate()
+        recordingTimer = nil
+    }
+
+    @MainActor
+    private func teardownRecordingBorder() {
+        if let win = recordingBorderWindow {
+            win.orderOut(nil)
+            win.close()
+            recordingBorderWindow = nil
+        }
+    }
+
+    @MainActor
+    private func presentOverlays(for screens: [CapturedScreen], mode: CaptureMode) {
         teardownOverlays(resetFlag: false)
 
         let mouseGlobal = NSEvent.mouseLocation
@@ -79,7 +279,8 @@ public final class CaptureCoordinator {
 
             let canvas = CaptureCanvasView(
                 capturedScreen: captured,
-                frame: NSRect(origin: .zero, size: frame.size)
+                frame: NSRect(origin: .zero, size: frame.size),
+                mode: mode
             )
             canvas.updateInitialHover(globalMouseLocation: mouseGlobal)
 
@@ -95,6 +296,9 @@ public final class CaptureCoordinator {
             }
             canvas.onCompleteWithSave = { [weak self] image in
                 self?.finishWithSave(image: image)
+            }
+            canvas.onStartRecording = { [weak self] localRect in
+                self?.beginRecording(localSelectionRect: localRect, capturedScreen: captured)
             }
             canvas.onCancel = { [weak self] in
                 self?.teardownOverlays()
@@ -225,6 +429,11 @@ public final class CaptureCoordinator {
         } else {
             pasteboard.writeObjects([nsImage])
         }
+    }
+
+    public static func copyFileURLToPasteboard(_ fileURL: URL, pasteboard: NSPasteboard = .general) {
+        pasteboard.clearContents()
+        pasteboard.writeObjects([fileURL as NSURL])
     }
 
     public static func defaultFilename(date: Date = Date()) -> String {

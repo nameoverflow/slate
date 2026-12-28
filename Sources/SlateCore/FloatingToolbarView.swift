@@ -1,20 +1,26 @@
 import AppKit
 import Foundation
 
+public enum CaptureMode: Equatable {
+    case screenshot
+    case recording
+}
+
 private final class ToolbarIconButton: NSView {
     var onClick: (() -> Void)?
     var isSelectedState = false {
-        didSet { updateBackground() }
+        didSet { updateAppearance() }
     }
     var isEnabledState = true {
         didSet {
-            alphaValue = isEnabledState ? 1.0 : 0.48
-            updateBackground()
+            alphaValue = isEnabledState ? 1.0 : 0.40
+            updateAppearance()
         }
     }
 
     private let imageView = NSImageView()
     private var isHovered = false
+    private var isDark = false
     private var trackingAreaRef: NSTrackingArea?
 
     init(symbolName: String, tooltip: String, size: CGFloat = 28) {
@@ -24,10 +30,9 @@ private final class ToolbarIconButton: NSView {
         toolTip = tooltip
 
         if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: tooltip) {
-            let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+            let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
             imageView.image = img.withSymbolConfiguration(config)
         }
-        imageView.contentTintColor = .white
         imageView.imageScaling = .scaleProportionallyDown
         imageView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(imageView)
@@ -41,10 +46,16 @@ private final class ToolbarIconButton: NSView {
             imageView.widthAnchor.constraint(lessThanOrEqualToConstant: 18),
             imageView.heightAnchor.constraint(lessThanOrEqualToConstant: 18)
         ])
+        updateAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func applyTheme(isDark: Bool) {
+        self.isDark = isDark
+        updateAppearance()
     }
 
     override func updateTrackingAreas() {
@@ -64,17 +75,17 @@ private final class ToolbarIconButton: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateBackground()
+        updateAppearance()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        updateBackground()
+        updateAppearance()
     }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabledState else { return }
-        alphaValue = 0.7
+        alphaValue = 0.72
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -86,59 +97,102 @@ private final class ToolbarIconButton: NSView {
         }
     }
 
-    private func updateBackground() {
+    private func updateAppearance() {
         if isSelectedState {
-            layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.9).cgColor
-        } else if isHovered && isEnabledState {
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            layer?.backgroundColor = isDark
+                ? NSColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 1.0).cgColor
+                : NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: 1.0).cgColor
+            imageView.contentTintColor = isDark
+                ? NSColor(srgbRed: 0.09, green: 0.09, blue: 0.11, alpha: 1.0)
+                : .white
         } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
+            if isHovered && isEnabledState {
+                layer?.backgroundColor = isDark
+                    ? NSColor.white.withAlphaComponent(0.10).cgColor
+                    : NSColor.black.withAlphaComponent(0.06).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+            }
+            imageView.contentTintColor = isDark
+                ? NSColor(srgbRed: 0.92, green: 0.92, blue: 0.94, alpha: 1.0)
+                : NSColor(srgbRed: 0.15, green: 0.15, blue: 0.18, alpha: 1.0)
         }
     }
 }
 
-private final class ToolbarCopyButton: NSView {
+private final class ToolbarActionPillButton: NSView {
+    enum Style {
+        case screenshot
+        case record
+    }
+
     var onClick: (() -> Void)?
+    var isPrimary = false {
+        didSet { updateAppearance() }
+    }
+
+    private let style: Style
+    private let iconView = NSImageView()
+    private let recordDot = NSView()
+    private let label = NSTextField(labelWithString: "")
     private var isHovered = false
+    private var isDark = false
     private var trackingAreaRef: NSTrackingArea?
 
-    init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 64, height: 28))
+    init(style: Style, title: String, tooltip: String, width: CGFloat = 64) {
+        self.style = style
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 28))
         wantsLayer = true
         layer?.cornerRadius = 6
-        toolTip = "复制到剪贴板 (Enter / 双击)"
+        toolTip = tooltip
 
-        let iconView = NSImageView()
-        if let img = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "复制") {
-            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
-            iconView.image = img.withSymbolConfiguration(config)
-        }
-        iconView.contentTintColor = .white
-        iconView.imageScaling = .scaleProportionallyDown
-
-        let label = NSTextField(labelWithString: "复制")
+        label.stringValue = title
         label.font = .systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = .white
 
-        let inner = NSStackView(views: [iconView, label])
+        let leadingView: NSView
+        switch style {
+        case .screenshot:
+            if let img = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: title) {
+                let config = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+                iconView.image = img.withSymbolConfiguration(config)
+            }
+            iconView.imageScaling = .scaleProportionallyDown
+            leadingView = iconView
+        case .record:
+            recordDot.wantsLayer = true
+            recordDot.layer?.cornerRadius = 3.5
+            recordDot.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                recordDot.widthAnchor.constraint(equalToConstant: 7),
+                recordDot.heightAnchor.constraint(equalToConstant: 7)
+            ])
+            leadingView = recordDot
+        }
+
+        let inner = NSStackView(views: [leadingView, label])
         inner.orientation = .horizontal
         inner.alignment = .centerY
-        inner.spacing = 4
+        inner.spacing = 5
         inner.translatesAutoresizingMaskIntoConstraints = false
         addSubview(inner)
 
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 64),
+            widthAnchor.constraint(equalToConstant: width),
             heightAnchor.constraint(equalToConstant: 28),
             inner.centerXAnchor.constraint(equalTo: centerXAnchor),
             inner.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
-        updateBackground()
+        updateAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func applyTheme(isDark: Bool) {
+        self.isDark = isDark
+        updateAppearance()
     }
 
     override func updateTrackingAreas() {
@@ -158,12 +212,12 @@ private final class ToolbarCopyButton: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        updateBackground()
+        updateAppearance()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        updateBackground()
+        updateAppearance()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -178,10 +232,60 @@ private final class ToolbarCopyButton: NSView {
         }
     }
 
-    private func updateBackground() {
-        layer?.backgroundColor = isHovered
-            ? NSColor.systemGreen.cgColor
-            : NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+    private func updateAppearance() {
+        switch style {
+        case .screenshot:
+            if isPrimary {
+                let bg = isDark
+                    ? (isHovered ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                                 : NSColor(srgbRed: 0.94, green: 0.94, blue: 0.96, alpha: 1.0))
+                    : (isHovered ? NSColor(srgbRed: 0.06, green: 0.06, blue: 0.08, alpha: 1.0)
+                                 : NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: 1.0))
+                let fg: NSColor = isDark
+                    ? NSColor(srgbRed: 0.09, green: 0.09, blue: 0.11, alpha: 1.0)
+                    : .white
+                layer?.backgroundColor = bg.cgColor
+                layer?.borderWidth = 0
+                label.textColor = fg
+                iconView.contentTintColor = fg
+            } else {
+                layer?.backgroundColor = isHovered
+                    ? (isDark ? NSColor.white.withAlphaComponent(0.11).cgColor : NSColor.black.withAlphaComponent(0.06).cgColor)
+                    : (isDark ? NSColor.white.withAlphaComponent(0.05).cgColor : NSColor.black.withAlphaComponent(0.03).cgColor)
+                layer?.borderWidth = 0.5
+                layer?.borderColor = isDark
+                    ? NSColor.white.withAlphaComponent(0.12).cgColor
+                    : NSColor.black.withAlphaComponent(0.09).cgColor
+                let fg = isDark
+                    ? NSColor(srgbRed: 0.93, green: 0.93, blue: 0.95, alpha: 1.0)
+                    : NSColor(srgbRed: 0.13, green: 0.13, blue: 0.15, alpha: 1.0)
+                label.textColor = fg
+                iconView.contentTintColor = fg
+            }
+
+        case .record:
+            if isPrimary {
+                let bg = isHovered
+                    ? NSColor(srgbRed: 0.85, green: 0.18, blue: 0.18, alpha: 1.0)
+                    : NSColor(srgbRed: 0.91, green: 0.23, blue: 0.22, alpha: 1.0)
+                layer?.backgroundColor = bg.cgColor
+                layer?.borderWidth = 0
+                label.textColor = .white
+                recordDot.layer?.backgroundColor = NSColor.white.cgColor
+            } else {
+                layer?.backgroundColor = isHovered
+                    ? (isDark ? NSColor.white.withAlphaComponent(0.11).cgColor : NSColor.black.withAlphaComponent(0.06).cgColor)
+                    : (isDark ? NSColor.white.withAlphaComponent(0.05).cgColor : NSColor.black.withAlphaComponent(0.03).cgColor)
+                layer?.borderWidth = 0.5
+                layer?.borderColor = isDark
+                    ? NSColor.white.withAlphaComponent(0.12).cgColor
+                    : NSColor.black.withAlphaComponent(0.09).cgColor
+                label.textColor = isDark
+                    ? NSColor(srgbRed: 0.93, green: 0.93, blue: 0.95, alpha: 1.0)
+                    : NSColor(srgbRed: 0.13, green: 0.13, blue: 0.15, alpha: 1.0)
+                recordDot.layer?.backgroundColor = NSColor(srgbRed: 0.91, green: 0.23, blue: 0.22, alpha: 1.0).cgColor
+            }
+        }
     }
 }
 
@@ -193,6 +297,8 @@ private final class ToolbarCircleOptionButton: NSView {
 
     private let isColorSwatch: Bool
     private let swatchColor: NSColor
+    private let dotView = NSView()
+    private var isDark = false
 
     init(thickness: StrokeThickness) {
         self.isColorSwatch = false
@@ -201,21 +307,19 @@ private final class ToolbarCircleOptionButton: NSView {
         wantsLayer = true
         layer?.cornerRadius = 11
 
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.backgroundColor = NSColor.white.cgColor
-        dot.layer?.cornerRadius = thickness.dotDiameter * 0.5
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(dot)
+        dotView.wantsLayer = true
+        dotView.layer?.cornerRadius = thickness.dotDiameter * 0.5
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(dotView)
 
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: 22),
             heightAnchor.constraint(equalToConstant: 22),
-            dot.widthAnchor.constraint(equalToConstant: thickness.dotDiameter),
-            dot.heightAnchor.constraint(equalToConstant: thickness.dotDiameter),
-            dot.centerXAnchor.constraint(equalTo: centerXAnchor),
-            dot.centerYAnchor.constraint(equalTo: centerYAnchor)
+            dotView.widthAnchor.constraint(equalToConstant: thickness.dotDiameter),
+            dotView.heightAnchor.constraint(equalToConstant: thickness.dotDiameter),
+            dotView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            dotView.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
         updateAppearance()
     }
@@ -239,6 +343,11 @@ private final class ToolbarCircleOptionButton: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func applyTheme(isDark: Bool) {
+        self.isDark = isDark
+        updateAppearance()
+    }
+
     override func mouseUp(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
         if bounds.contains(local) {
@@ -248,13 +357,20 @@ private final class ToolbarCircleOptionButton: NSView {
 
     private func updateAppearance() {
         if isColorSwatch {
-            layer?.borderWidth = isSelectedState ? 2.0 : 0.75
-            layer?.borderColor = isSelectedState
+            let activeBorder = isDark
                 ? NSColor.white.cgColor
-                : NSColor.white.withAlphaComponent(0.35).cgColor
+                : NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: 1.0).cgColor
+            let inactiveBorder = isDark
+                ? NSColor.white.withAlphaComponent(0.28).cgColor
+                : NSColor.black.withAlphaComponent(0.18).cgColor
+            layer?.borderWidth = isSelectedState ? 2.0 : 0.75
+            layer?.borderColor = isSelectedState ? activeBorder : inactiveBorder
         } else {
+            dotView.layer?.backgroundColor = isDark
+                ? NSColor(srgbRed: 0.94, green: 0.94, blue: 0.96, alpha: 1.0).cgColor
+                : NSColor(srgbRed: 0.14, green: 0.14, blue: 0.16, alpha: 1.0).cgColor
             layer?.backgroundColor = isSelectedState
-                ? NSColor.white.withAlphaComponent(0.24).cgColor
+                ? (isDark ? NSColor.white.withAlphaComponent(0.18).cgColor : NSColor.black.withAlphaComponent(0.10).cgColor)
                 : NSColor.clear.cgColor
         }
     }
@@ -268,22 +384,30 @@ public final class FloatingToolbarView: NSView {
     public var onSave: (() -> Void)?
     public var onCancel: (() -> Void)?
     public var onCopy: (() -> Void)?
+    public var onRecord: (() -> Void)?
 
+    public private(set) var captureMode: CaptureMode = .screenshot
     public private(set) var selectedTool: AnnotationTool = .none
     public private(set) var selectedColor: NSColor = AnnotationColorPalette.colors[0]
     public private(set) var selectedThickness: StrokeThickness = .medium
     public private(set) var hasSelectedAnnotation: Bool = false
 
-    private let mainPanel = NSVisualEffectView()
-    private let stylePanel = NSVisualEffectView()
+    private let mainShadowContainer = NSView()
+    private let styleShadowContainer = NSView()
+    private let mainPanel = NSView()
+    private let stylePanel = NSView()
     private let mainStack = NSStackView()
     private let styleStack = NSStackView()
 
     private var toolButtons: [AnnotationTool: ToolbarIconButton] = [:]
+    private var screenshotOnlyViews: [NSView] = []
+    private var separators: [NSView] = []
+
     private var undoButton: ToolbarIconButton!
     private var saveButton: ToolbarIconButton!
     private var cancelButton: ToolbarIconButton!
-    private var copyButton: ToolbarCopyButton!
+    private var copyButton: ToolbarActionPillButton!
+    private var recordButton: ToolbarActionPillButton!
     private var colorButtons: [(NSColor, ToolbarCircleOptionButton)] = []
     private var thicknessButtons: [(StrokeThickness, ToolbarCircleOptionButton)] = []
 
@@ -293,25 +417,45 @@ public final class FloatingToolbarView: NSView {
     private let mainHorizontalPadding: CGFloat = 8
     private let styleHorizontalPadding: CGFloat = 10
 
-    private var mainPanelWidth: CGFloat = 388
+    private var mainPanelWidth: CGFloat = 456
     private var stylePanelWidth: CGFloat = 258
 
     private var showsStylePanel: Bool {
-        selectedTool != .none || hasSelectedAnnotation
+        captureMode == .screenshot && (selectedTool != .none || hasSelectedAnnotation)
     }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.masksToBounds = false
         setupPanels()
+        updateModeVisibility()
         updateSelections()
+        applyTheme()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTheme()
+    }
+
+    public func setCaptureMode(_ mode: CaptureMode) {
+        captureMode = mode
+        if mode == .recording {
+            selectedTool = .none
+            hasSelectedAnnotation = false
+        }
+        updateModeVisibility()
+        updateSelections()
+        needsLayout = true
+    }
+
     public func requiredSize() -> CGSize {
+        recalculatePanelWidths()
         let showStyle = showsStylePanel
         let width = max(mainPanelWidth, showStyle ? stylePanelWidth : 0)
         let height = showStyle ? (mainHeight + spacing + styleHeight) : mainHeight
@@ -349,16 +493,23 @@ public final class FloatingToolbarView: NSView {
         }
     }
 
-    /// Returns frames of main action buttons for layout verification in tests.
+    public func simulateRecordClickForTesting() {
+        onRecord?()
+    }
+
+    /// Returns frames of currently visible main action buttons for layout verification in tests.
     public var mainButtonFramesForTesting: [(String, CGSize)] {
         var result: [(String, CGSize)] = []
-        for (tool, btn) in toolButtons {
-            result.append((tool.rawValue, btn.frame.size))
+        if captureMode == .screenshot {
+            for (tool, btn) in toolButtons {
+                result.append((tool.rawValue, btn.frame.size))
+            }
+            result.append(("undo", undoButton.frame.size))
+            result.append(("save", saveButton.frame.size))
         }
-        result.append(("undo", undoButton.frame.size))
-        result.append(("save", saveButton.frame.size))
         result.append(("cancel", cancelButton.frame.size))
         result.append(("copy", copyButton.frame.size))
+        result.append(("record", recordButton.frame.size))
         return result
     }
 
@@ -391,22 +542,25 @@ public final class FloatingToolbarView: NSView {
 
     public override func layout() {
         super.layout()
+        recalculatePanelWidths()
         let showStyle = showsStylePanel
-        stylePanel.isHidden = !showStyle
+        styleShadowContainer.isHidden = !showStyle
         if showStyle {
-            mainPanel.frame = CGRect(x: 0, y: styleHeight + spacing, width: mainPanelWidth, height: mainHeight)
-            stylePanel.frame = CGRect(x: 0, y: 0, width: stylePanelWidth, height: styleHeight)
+            mainShadowContainer.frame = CGRect(x: 0, y: styleHeight + spacing, width: mainPanelWidth, height: mainHeight)
+            styleShadowContainer.frame = CGRect(x: 0, y: 0, width: stylePanelWidth, height: styleHeight)
         } else {
-            mainPanel.frame = CGRect(x: 0, y: 0, width: mainPanelWidth, height: mainHeight)
+            mainShadowContainer.frame = CGRect(x: 0, y: 0, width: mainPanelWidth, height: mainHeight)
         }
+        mainPanel.frame = mainShadowContainer.bounds
+        stylePanel.frame = styleShadowContainer.bounds
     }
 
     public override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
-        if mainPanel.frame.contains(local) {
+        if mainShadowContainer.frame.contains(local) {
             return super.hitTest(point)
         }
-        if !stylePanel.isHidden && stylePanel.frame.contains(local) {
+        if !styleShadowContainer.isHidden && styleShadowContainer.frame.contains(local) {
             return super.hitTest(point)
         }
         return nil
@@ -417,10 +571,10 @@ public final class FloatingToolbarView: NSView {
     }
 
     private func setupPanels() {
-        configureGlassPanel(mainPanel, cornerRadius: 10)
-        configureGlassPanel(stylePanel, cornerRadius: 8)
-        addSubview(mainPanel)
-        addSubview(stylePanel)
+        configureFlatPanel(container: mainShadowContainer, surface: mainPanel, cornerRadius: 10)
+        configureFlatPanel(container: styleShadowContainer, surface: stylePanel, cornerRadius: 8)
+        addSubview(mainShadowContainer)
+        addSubview(styleShadowContainer)
 
         mainStack.orientation = .horizontal
         mainStack.alignment = .centerY
@@ -455,36 +609,57 @@ public final class FloatingToolbarView: NSView {
                 self.onSelectTool?(self.selectedTool)
             }
             toolButtons[tool] = btn
+            screenshotOnlyViews.append(btn)
             mainStack.addArrangedSubview(btn)
         }
 
-        mainStack.addArrangedSubview(makeSeparator())
+        let sep1 = makeSeparator()
+        screenshotOnlyViews.append(sep1)
+        mainStack.addArrangedSubview(sep1)
 
         undoButton = ToolbarIconButton(symbolName: "arrow.uturn.backward", tooltip: "撤销 (⌘Z)")
         undoButton.onClick = { [weak self] in self?.onUndo?() }
         setCanUndo(false)
+        screenshotOnlyViews.append(undoButton)
         mainStack.addArrangedSubview(undoButton)
 
-        mainStack.addArrangedSubview(makeSeparator())
+        let sep2 = makeSeparator()
+        screenshotOnlyViews.append(sep2)
+        mainStack.addArrangedSubview(sep2)
 
         saveButton = ToolbarIconButton(symbolName: "square.and.arrow.down", tooltip: "保存到文件 (⌘S)")
         saveButton.onClick = { [weak self] in self?.onSave?() }
+        screenshotOnlyViews.append(saveButton)
         mainStack.addArrangedSubview(saveButton)
 
         cancelButton = ToolbarIconButton(symbolName: "xmark", tooltip: "取消 (Esc)")
         cancelButton.onClick = { [weak self] in self?.onCancel?() }
         mainStack.addArrangedSubview(cancelButton)
 
-        copyButton = ToolbarCopyButton()
+        let sep3 = makeSeparator()
+        mainStack.addArrangedSubview(sep3)
+
+        // Side-by-side 「截图」 and 「录屏」 buttons
+        copyButton = ToolbarActionPillButton(
+            style: .screenshot,
+            title: "截图",
+            tooltip: "截图并复制到剪贴板 (Enter / 双击)",
+            width: 64
+        )
         copyButton.onClick = { [weak self] in self?.onCopy?() }
         mainStack.addArrangedSubview(copyButton)
 
-        setupStylePanel()
+        recordButton = ToolbarActionPillButton(
+            style: .record,
+            title: "录屏",
+            tooltip: "开始录制所选区域",
+            width: 64
+        )
+        recordButton.onClick = { [weak self] in self?.onRecord?() }
+        mainStack.addArrangedSubview(recordButton)
 
-        mainStack.layoutSubtreeIfNeeded()
-        styleStack.layoutSubtreeIfNeeded()
-        mainPanelWidth = ceil(mainStack.fittingSize.width) + mainHorizontalPadding * 2
-        stylePanelWidth = ceil(styleStack.fittingSize.width) + styleHorizontalPadding * 2
+        setupStylePanel()
+        recalculatePanelWidths()
     }
 
     private func setupStylePanel() {
@@ -526,28 +701,93 @@ public final class FloatingToolbarView: NSView {
         }
     }
 
-    private func configureGlassPanel(_ panel: NSVisualEffectView, cornerRadius: CGFloat) {
-        panel.material = .hudWindow
-        panel.blendingMode = .withinWindow
-        panel.state = .active
-        panel.appearance = NSAppearance(named: .darkAqua)
-        panel.wantsLayer = true
-        panel.layer?.cornerRadius = cornerRadius
-        panel.layer?.masksToBounds = true
-        panel.layer?.borderWidth = 0.75
-        panel.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+    private func updateModeVisibility() {
+        let showScreenshotTools = (captureMode == .screenshot)
+        for v in screenshotOnlyViews {
+            v.isHidden = !showScreenshotTools
+        }
+        copyButton.isPrimary = (captureMode == .screenshot)
+        recordButton.isPrimary = (captureMode == .recording)
+        copyButton.toolTip = (captureMode == .screenshot)
+            ? "截图并复制到剪贴板 (Enter / 双击)"
+            : "改为截图并复制到剪贴板"
+        recordButton.toolTip = (captureMode == .recording)
+            ? "开始录屏 (Enter / 双击)"
+            : "录制所选区域"
+        recalculatePanelWidths()
+    }
+
+    private func recalculatePanelWidths() {
+        mainStack.layoutSubtreeIfNeeded()
+        styleStack.layoutSubtreeIfNeeded()
+        mainPanelWidth = ceil(mainStack.fittingSize.width) + mainHorizontalPadding * 2
+        stylePanelWidth = ceil(styleStack.fittingSize.width) + styleHorizontalPadding * 2
+    }
+
+    private func configureFlatPanel(container: NSView, surface: NSView, cornerRadius: CGFloat) {
+        container.wantsLayer = true
+        container.layer?.masksToBounds = false
+
+        surface.wantsLayer = true
+        surface.layer?.cornerRadius = cornerRadius
+        surface.layer?.masksToBounds = true
+        surface.layer?.borderWidth = 0.75
+        container.addSubview(surface)
     }
 
     private func makeSeparator() -> NSView {
         let view = NSView()
         view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.2).cgColor
         view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            view.widthAnchor.constraint(equalToConstant: 1),
-            view.heightAnchor.constraint(equalToConstant: 18)
+            view.widthAnchor.constraint(equalToConstant: 0.75),
+            view.heightAnchor.constraint(equalToConstant: 16)
         ])
+        separators.append(view)
         return view
+    }
+
+    private func applyTheme() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
+        let surfaceBG = isDark
+            ? NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 0.98).cgColor
+            : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.98).cgColor
+        let borderColor = isDark
+            ? NSColor.white.withAlphaComponent(0.12).cgColor
+            : NSColor.black.withAlphaComponent(0.09).cgColor
+        let shadowOpacity: Float = isDark ? 0.34 : 0.14
+
+        for (container, surface) in [(mainShadowContainer, mainPanel), (styleShadowContainer, stylePanel)] {
+            container.layer?.shadowColor = NSColor.black.cgColor
+            container.layer?.shadowOpacity = shadowOpacity
+            container.layer?.shadowRadius = 12
+            container.layer?.shadowOffset = CGSize(width: 0, height: -4)
+            surface.layer?.backgroundColor = surfaceBG
+            surface.layer?.borderColor = borderColor
+        }
+
+        let sepColor = isDark
+            ? NSColor.white.withAlphaComponent(0.11).cgColor
+            : NSColor.black.withAlphaComponent(0.09).cgColor
+        for sep in separators {
+            sep.layer?.backgroundColor = sepColor
+        }
+
+        for btn in toolButtons.values {
+            btn.applyTheme(isDark: isDark)
+        }
+        undoButton.applyTheme(isDark: isDark)
+        saveButton.applyTheme(isDark: isDark)
+        cancelButton.applyTheme(isDark: isDark)
+        copyButton.applyTheme(isDark: isDark)
+        recordButton.applyTheme(isDark: isDark)
+        for (_, btn) in thicknessButtons {
+            btn.applyTheme(isDark: isDark)
+        }
+        for (_, btn) in colorButtons {
+            btn.applyTheme(isDark: isDark)
+        }
     }
 
     private func updateSelections() {

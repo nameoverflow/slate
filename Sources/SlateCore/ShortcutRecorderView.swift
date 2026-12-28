@@ -95,6 +95,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let hotkeyManager: HotkeyManager
     private let launchManager: LaunchAtLoginManager
     private let recorderField: ShortcutCaptureField
+    private let recordRecorderField: ShortcutCaptureField
     private let statusLabel = NSTextField(labelWithString: "")
     private let permissionLabel = NSTextField(labelWithString: "")
     private let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "开机自启动（后台静默运行）", target: nil, action: nil)
@@ -117,13 +118,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         self.hotkeyManager = hotkeyManager
         self.launchManager = launchManager
         self.recorderField = ShortcutCaptureField(combo: hotkeyManager.currentCombo)
+        self.recordRecorderField = ShortcutCaptureField(combo: hotkeyManager.recordCombo)
         self.onShortcutChanged = onShortcutChanged
         self.onLaunchAtLoginToggled = onLaunchAtLoginToggled
         self.onHideMenuIconToggled = onHideMenuIconToggled
         self.onQuitRequested = onQuitRequested
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 292),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 356),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -145,6 +147,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public func showAndActivate() {
         refreshState()
         recorderField.combo = hotkeyManager.currentCombo
+        recordRecorderField.combo = hotkeyManager.recordCombo
         window?.center()
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -157,32 +160,43 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     public func windowWillClose(_ notification: Notification) {
         recorderField.cancelRecording()
+        recordRecorderField.cancelRecording()
     }
 
     private func setupUI(isMenuIconHidden: Bool) {
         guard let contentView = window?.contentView else { return }
 
-        let titleLabel = NSTextField(labelWithString: "全局截图快捷键")
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        let screenshotLabel = NSTextField(labelWithString: "全局截图快捷键")
+        screenshotLabel.font = .systemFont(ofSize: 13, weight: .semibold)
 
         recorderField.onBeginRecording = { [weak self] in
-            self?.hotkeyManager.unregister()
-            self?.statusLabel.stringValue = "等待按键..."
-            self?.statusLabel.textColor = .secondaryLabelColor
+            guard let self = self else { return }
+            self.recordRecorderField.cancelRecording()
+            self.hotkeyManager.unregisterAll()
+            self.statusLabel.stringValue = "等待截图快捷键按键…"
+            self.statusLabel.textColor = .secondaryLabelColor
         }
         recorderField.onCancelRecording = { [weak self] in
             guard let self = self else { return }
-            _ = self.hotkeyManager.registerCurrentCombo()
+            _ = self.hotkeyManager.registerAll()
             self.statusLabel.stringValue = ""
         }
         recorderField.onCommitCombo = { [weak self] newCombo in
             guard let self = self else { return }
+            if newCombo == self.hotkeyManager.recordCombo {
+                _ = self.hotkeyManager.registerAll()
+                self.recorderField.combo = self.hotkeyManager.currentCombo
+                self.statusLabel.stringValue = "不可与录屏快捷键相同"
+                self.statusLabel.textColor = .systemRed
+                return
+            }
             if self.hotkeyManager.register(combo: newCombo) {
-                self.statusLabel.stringValue = "已更新快捷键：\(newCombo.displayString)"
+                _ = self.hotkeyManager.registerCurrentRecordCombo()
+                self.statusLabel.stringValue = "已更新截图快捷键：\(newCombo.displayString)"
                 self.statusLabel.textColor = .systemGreen
                 self.onShortcutChanged()
             } else {
-                _ = self.hotkeyManager.registerCurrentCombo()
+                _ = self.hotkeyManager.registerAll()
                 self.recorderField.combo = self.hotkeyManager.currentCombo
                 self.statusLabel.stringValue = "注册失败（可能与系统快捷键冲突）"
                 self.statusLabel.textColor = .systemRed
@@ -195,6 +209,50 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let shortcutRow = NSStackView(views: [recorderField, resetButton])
         shortcutRow.orientation = .horizontal
         shortcutRow.spacing = 8
+
+        let recordLabel = NSTextField(labelWithString: "全局录屏快捷键（录制中再按一次即停止）")
+        recordLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+
+        recordRecorderField.onBeginRecording = { [weak self] in
+            guard let self = self else { return }
+            self.recorderField.cancelRecording()
+            self.hotkeyManager.unregisterAll()
+            self.statusLabel.stringValue = "等待录屏快捷键按键…"
+            self.statusLabel.textColor = .secondaryLabelColor
+        }
+        recordRecorderField.onCancelRecording = { [weak self] in
+            guard let self = self else { return }
+            _ = self.hotkeyManager.registerAll()
+            self.statusLabel.stringValue = ""
+        }
+        recordRecorderField.onCommitCombo = { [weak self] newCombo in
+            guard let self = self else { return }
+            if newCombo == self.hotkeyManager.currentCombo {
+                _ = self.hotkeyManager.registerAll()
+                self.recordRecorderField.combo = self.hotkeyManager.recordCombo
+                self.statusLabel.stringValue = "不可与截图快捷键相同"
+                self.statusLabel.textColor = .systemRed
+                return
+            }
+            if self.hotkeyManager.registerRecord(combo: newCombo) {
+                _ = self.hotkeyManager.registerCurrentCombo()
+                self.statusLabel.stringValue = "已更新录屏快捷键：\(newCombo.displayString)"
+                self.statusLabel.textColor = .systemGreen
+                self.onShortcutChanged()
+            } else {
+                _ = self.hotkeyManager.registerAll()
+                self.recordRecorderField.combo = self.hotkeyManager.recordCombo
+                self.statusLabel.stringValue = "注册失败（可能与系统快捷键冲突）"
+                self.statusLabel.textColor = .systemRed
+            }
+        }
+
+        let resetRecordButton = NSButton(title: "恢复默认", target: self, action: #selector(resetRecordDefault))
+        resetRecordButton.bezelStyle = .rounded
+
+        let recordRow = NSStackView(views: [recordRecorderField, resetRecordButton])
+        recordRow.orientation = .horizontal
+        recordRow.spacing = 8
 
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
@@ -209,9 +267,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         hideMenuIconCheckbox.target = self
         hideMenuIconCheckbox.action = #selector(hideMenuIconClicked)
 
-        let hideHint = NSTextField(labelWithString: "隐藏菜单栏图标后，再次打开 Slate.app 即可呼出本设置窗口。")
+        let hideHint = NSTextField(labelWithString: "隐藏菜单栏图标后，再次打开 Slate.app 可呼出设置；录屏时自动显示计时器。")
         hideHint.font = .systemFont(ofSize: 11)
         hideHint.textColor = .secondaryLabelColor
+        hideHint.maximumNumberOfLines = 2
 
         let sep2 = NSBox()
         sep2.boxType = .separator
@@ -226,14 +285,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         permRow.orientation = .horizontal
         permRow.spacing = 8
 
-        let hintLabel = NSTextField(labelWithString: "提示：点一下窗口直接框选；拖动可自定义矩形；双击或 Enter 复制。")
+        let hintLabel = NSTextField(labelWithString: "录屏保存至 ~/Movies/Slate 并自动复制文件到剪贴板，支持右下角拖拽与一键转 GIF。")
         hintLabel.font = .systemFont(ofSize: 11)
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.maximumNumberOfLines = 2
 
         let stack = NSStackView(views: [
-            titleLabel,
+            screenshotLabel,
             shortcutRow,
+            recordLabel,
+            recordRow,
             statusLabel,
             sep1,
             launchAtLoginCheckbox,
@@ -254,6 +315,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
             recorderField.widthAnchor.constraint(greaterThanOrEqualToConstant: 210),
+            recordRecorderField.widthAnchor.constraint(greaterThanOrEqualToConstant: 210),
             sep1.widthAnchor.constraint(equalTo: stack.widthAnchor),
             sep2.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
@@ -272,9 +334,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func resetDefault() {
         recorderField.cancelRecording()
+        recordRecorderField.cancelRecording()
         if hotkeyManager.register(combo: .defaultCombo) {
             recorderField.combo = .defaultCombo
-            statusLabel.stringValue = "已恢复默认快捷键：\(HotkeyCombo.defaultCombo.displayString)"
+            statusLabel.stringValue = "已恢复默认截图快捷键：\(HotkeyCombo.defaultCombo.displayString)"
+            statusLabel.textColor = .secondaryLabelColor
+            onShortcutChanged()
+        }
+    }
+
+    @objc private func resetRecordDefault() {
+        recorderField.cancelRecording()
+        recordRecorderField.cancelRecording()
+        if hotkeyManager.registerRecord(combo: .defaultRecordCombo) {
+            recordRecorderField.combo = .defaultRecordCombo
+            statusLabel.stringValue = "已恢复默认录屏快捷键：\(HotkeyCombo.defaultRecordCombo.displayString)"
             statusLabel.textColor = .secondaryLabelColor
             onShortcutChanged()
         }

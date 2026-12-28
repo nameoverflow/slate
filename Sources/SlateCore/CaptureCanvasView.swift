@@ -116,11 +116,13 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
     public var onBecameActiveScreen: (() -> Void)?
     public var onCompleteWithCopy: ((CGImage) -> Void)?
     public var onCompleteWithSave: ((CGImage) -> Void)?
+    public var onStartRecording: ((CGRect) -> Void)?
     public var onCancel: (() -> Void)?
     public var onTextEditingChanged: ((Bool) -> Void)?
 
     public var isTextEditingActive: Bool { activeTextView != nil }
 
+    public private(set) var captureMode: CaptureMode
     public private(set) var phase: CapturePhase = .selecting
     private var isInactiveOtherScreen = false
 
@@ -183,8 +185,9 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
         toolbar.onSelectTool?(tool)
     }
 
-    public init(capturedScreen: CapturedScreen, frame: NSRect) {
+    public init(capturedScreen: CapturedScreen, frame: NSRect, mode: CaptureMode = .screenshot) {
         self.capturedScreen = capturedScreen
+        self.captureMode = mode
         super.init(frame: frame)
         wantsLayer = true
         setupToolbar()
@@ -261,6 +264,7 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
 
     private func setupToolbar() {
         toolbar.isHidden = true
+        toolbar.setCaptureMode(captureMode)
         toolbar.onSelectTool = { [weak self] tool in
             guard let self = self else { return }
             self.commitActiveTextIfNeeded()
@@ -316,6 +320,9 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
         }
         toolbar.onCopy = { [weak self] in
             self?.performCopy()
+        }
+        toolbar.onRecord = { [weak self] in
+            self?.performStartRecording()
         }
         addSubview(toolbar)
     }
@@ -393,8 +400,11 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
 
     private func drawSelectionChrome(rect: CGRect, in ctx: CGContext) {
         ctx.saveGState()
+        let accentColor = (captureMode == .recording)
+            ? NSColor(srgbRed: 0.91, green: 0.23, blue: 0.22, alpha: 0.95)
+            : NSColor.systemBlue.withAlphaComponent(0.95)
         let borderColor = (phase == .selecting && !isDraggingNewRect)
-            ? NSColor.systemBlue.withAlphaComponent(0.95)
+            ? accentColor
             : NSColor.white.withAlphaComponent(0.92)
         ctx.setStrokeColor(borderColor.cgColor)
         ctx.setLineWidth(phase == .selecting && !isDraggingNewRect ? 2.5 : 1.5)
@@ -412,7 +422,7 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
                 )
                 ctx.setFillColor(NSColor.white.cgColor)
                 ctx.fillEllipse(in: handleRect)
-                ctx.setStrokeColor(NSColor.systemBlue.cgColor)
+                ctx.setStrokeColor(accentColor.cgColor)
                 ctx.setLineWidth(1.2)
                 ctx.strokeEllipse(in: handleRect)
             }
@@ -425,12 +435,25 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
     private func drawDimensionBadge(for rect: CGRect) {
         let w = Int(round(rect.width))
         let h = Int(round(rect.height))
-        let label = "\(w) × \(h)"
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: NSColor.white
-        ]
-        let textSize = (label as NSString).size(withAttributes: attrs)
+        let dimText = "\(w) × \(h)"
+        let attributed = NSMutableAttributedString()
+        if captureMode == .recording {
+            attributed.append(NSAttributedString(
+                string: "● ",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 9, weight: .bold),
+                    .foregroundColor: NSColor(srgbRed: 0.96, green: 0.30, blue: 0.28, alpha: 1.0)
+                ]
+            ))
+        }
+        attributed.append(NSAttributedString(
+            string: dimText,
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: NSColor.white
+            ]
+        ))
+        let textSize = attributed.size()
         let padX: CGFloat = 7
         let padY: CGFloat = 3
         let badgeW = textSize.width + padX * 2
@@ -449,7 +472,7 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
         bgPath.fill()
 
         let textOrigin = CGPoint(x: badgeRect.minX + padX, y: badgeRect.minY + padY)
-        (label as NSString).draw(at: textOrigin, withAttributes: attrs)
+        attributed.draw(at: textOrigin)
     }
 
     // MARK: - Mouse Handling
@@ -517,6 +540,10 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
 
         // Phase == .editing
         if event.clickCount == 2 && selectionRect.contains(pt) {
+            if captureMode == .recording {
+                performStartRecording()
+                return
+            }
             if let tv = activeTextView, let container = activeTextContainer,
                container.frame.contains(pt), !tv.string.isEmpty {
                 return
@@ -835,7 +862,11 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
                 return
             }
             if event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter) {
-                performCopy()
+                if captureMode == .recording {
+                    performStartRecording()
+                } else {
+                    performCopy()
+                }
                 return
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -1116,6 +1147,13 @@ public final class CaptureCanvasView: NSView, NSTextViewDelegate {
     private func performSave() {
         guard let image = renderSelectedCGImage() else { return }
         onCompleteWithSave?(image)
+    }
+
+    private func performStartRecording() {
+        commitActiveTextIfNeeded()
+        let clamped = selectionRect.standardized.intersection(bounds)
+        guard !clamped.isNull, clamped.width >= 6, clamped.height >= 6 else { return }
+        onStartRecording?(clamped)
     }
 
     private func updateEditingCursor(at pt: CGPoint) {

@@ -12,6 +12,11 @@ public struct HotkeyCombo: Codable, Equatable {
         carbonModifiers: UInt32(controlKey | shiftKey)
     )
 
+    public static let defaultRecordCombo = HotkeyCombo(
+        keyCode: UInt32(kVK_ANSI_R),
+        carbonModifiers: UInt32(controlKey | shiftKey)
+    )
+
     public init(keyCode: UInt32, carbonModifiers: UInt32) {
         self.keyCode = keyCode
         self.carbonModifiers = carbonModifiers
@@ -74,36 +79,64 @@ public struct HotkeyCombo: Codable, Equatable {
 
 public final class HotkeyManager {
     private static let defaultsKey = "Slate.hotkeyCombo"
+    private static let recordDefaultsKey = "Slate.recordHotkeyCombo"
     private static let hotKeySignature: OSType = 0x534C5445 // 'SLTE'
-    private static let hotKeyIDValue: UInt32 = 1
+    private static let screenshotHotKeyID: UInt32 = 1
+    private static let recordHotKeyID: UInt32 = 3
 
     private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRef: EventHotKeyRef?
+    private var recordHotKeyRef: EventHotKeyRef?
 
     public var onTrigger: (() -> Void)?
+    public var onRecordTrigger: (() -> Void)?
+
     public private(set) var currentCombo: HotkeyCombo
+    public private(set) var recordCombo: HotkeyCombo
 
     public init() {
-        self.currentCombo = Self.loadSavedCombo() ?? .defaultCombo
+        self.currentCombo = Self.loadSavedCombo(forKey: Self.defaultsKey) ?? .defaultCombo
+        let savedRecord = Self.loadSavedCombo(forKey: Self.recordDefaultsKey) ?? .defaultRecordCombo
+        if savedRecord == self.currentCombo {
+            self.recordCombo = (self.currentCombo == .defaultRecordCombo)
+                ? HotkeyCombo(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: UInt32(controlKey | shiftKey))
+                : .defaultRecordCombo
+        } else {
+            self.recordCombo = savedRecord
+        }
         installEventHandler()
     }
 
     deinit {
-        unregister()
+        unregisterAll()
         if let handler = eventHandlerRef {
             RemoveEventHandler(handler)
         }
     }
 
+    @discardableResult
+    public func registerAll() -> Bool {
+        let s = registerCurrentCombo()
+        let r = registerCurrentRecordCombo()
+        return s && r
+    }
+
+    public func unregisterAll() {
+        unregister()
+        unregisterRecord()
+    }
+
+    @discardableResult
     public func registerCurrentCombo() -> Bool {
         register(combo: currentCombo)
     }
 
     @discardableResult
     public func register(combo: HotkeyCombo) -> Bool {
+        guard combo != recordCombo else { return false }
         unregister()
 
-        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: Self.hotKeyIDValue)
+        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: Self.screenshotHotKeyID)
         var newRef: EventHotKeyRef?
         let status = RegisterEventHotKey(
             combo.keyCode,
@@ -118,7 +151,7 @@ public final class HotkeyManager {
         }
         hotKeyRef = ref
         currentCombo = combo
-        Self.saveCombo(combo)
+        Self.saveCombo(combo, forKey: Self.defaultsKey)
         return true
     }
 
@@ -126,6 +159,42 @@ public final class HotkeyManager {
         if let ref = hotKeyRef {
             UnregisterEventHotKey(ref)
             hotKeyRef = nil
+        }
+    }
+
+    @discardableResult
+    public func registerCurrentRecordCombo() -> Bool {
+        registerRecord(combo: recordCombo)
+    }
+
+    @discardableResult
+    public func registerRecord(combo: HotkeyCombo) -> Bool {
+        guard combo != currentCombo else { return false }
+        unregisterRecord()
+
+        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: Self.recordHotKeyID)
+        var newRef: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            combo.keyCode,
+            combo.carbonModifiers,
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &newRef
+        )
+        guard status == noErr, let ref = newRef else {
+            return false
+        }
+        recordHotKeyRef = ref
+        recordCombo = combo
+        Self.saveCombo(combo, forKey: Self.recordDefaultsKey)
+        return true
+    }
+
+    public func unregisterRecord() {
+        if let ref = recordHotKeyRef {
+            UnregisterEventHotKey(ref)
+            recordHotKeyRef = nil
         }
     }
 
@@ -149,31 +218,38 @@ public final class HotkeyManager {
                 nil,
                 &hotKeyID
             )
-            if err == noErr && hotKeyID.signature == HotkeyManager.hotKeySignature && hotKeyID.id == HotkeyManager.hotKeyIDValue {
+            if err == noErr && hotKeyID.signature == HotkeyManager.hotKeySignature {
                 let manager = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
-                DispatchQueue.main.async {
-                    manager.onTrigger?()
+                if hotKeyID.id == HotkeyManager.screenshotHotKeyID {
+                    DispatchQueue.main.async {
+                        manager.onTrigger?()
+                    }
+                    return noErr
+                } else if hotKeyID.id == HotkeyManager.recordHotKeyID {
+                    DispatchQueue.main.async {
+                        manager.onRecordTrigger?()
+                    }
+                    return noErr
                 }
-                return noErr
             }
             return OSStatus(eventNotHandledErr)
         }
         InstallEventHandler(GetApplicationEventTarget(), callback, 1, &eventType, userData, &eventHandlerRef)
     }
 
-    private static func loadSavedCombo() -> HotkeyCombo? {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey) else { return nil }
+    private static func loadSavedCombo(forKey key: String) -> HotkeyCombo? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(HotkeyCombo.self, from: data)
     }
 
-    private static func saveCombo(_ combo: HotkeyCombo) {
+    private static func saveCombo(_ combo: HotkeyCombo, forKey key: String) {
         if let data = try? JSONEncoder().encode(combo) {
-            UserDefaults.standard.set(data, forKey: defaultsKey)
+            UserDefaults.standard.set(data, forKey: key)
         }
     }
 }
 
-/// Temporary global Escape hotkey used only while a capture overlay is visible.
+/// Temporary global Escape hotkey used only while a capture overlay or recording is active.
 public final class EscapeCancelHotkey {
     private static let signature: OSType = 0x534C5445 // 'SLTE'
     private static let idValue: UInt32 = 2
